@@ -1,0 +1,37 @@
+<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>تصدير بيانات الشموع</title>
+<style>body{background:#0b1220;color:#e5e9f0;font:14px system-ui,sans-serif;margin:0;padding:12px}
+select,input,button{background:#161f33;color:#e5e9f0;border:1px solid #2a3652;border-radius:8px;padding:8px;margin:3px;font:inherit}
+button{background:#2563eb;border:0;font-weight:700}button:disabled{opacity:.4}label{display:inline-block;margin:4px 8px}
+table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:5px 3px;border-bottom:1px solid #222c44;text-align:center}small{color:#8a96b0}.card{background:#111a2e;border-radius:12px;padding:10px;margin:10px 0}</style></head><body>
+<h3>📦 تصدير شموع الذهب والأصول (CSV)</h3>
+<div class="card" id="as"></div>
+<div>الفريم <select id="tf"><option value="4h" selected>4H</option><option value="1h">1H</option><option value="1d">1D</option><option value="15m">15M</option></select>
+عدد الشموع <input id="n" type="number" value="15000" style="width:90px">
+<button id="go">1) جلب البيانات</button></div>
+<div id="st"><small>جاهز</small></div><div id="sum"></div>
+<div><button id="dl" disabled>2) تحميل CSV</button><button id="dz" disabled>تحميل مضغوط (.gz)</button></div>
+<small>الملف فيه: الأصل، الفريم، وقت الفتح (ms وUTC)، OHLC، الحجم، وقت الإغلاق، حجم العملة المقابلة، عدد الصفقات، وحجم شراء الـ taker. الذهب = PAXG/XAUT (ذهب مرمّز)، والفوركس = أزواج USDT كبديل، وليست بيانات فوركس حقيقية.</small>
+<script>
+'use strict';
+const AS=[['PAXGUSDT','ذهب PAXG',1],['XAUTUSDT','ذهب XAUT',1],['BTCUSDT','BTC',1],['ETHUSDT','ETH',1],['BNBUSDT','BNB',0],['SOLUSDT','SOL',0],['XRPUSDT','XRP',0],['EURUSDT','EUR*',1],['GBPUSDT','GBP*',1],['AUDUSDT','AUD*',1]];
+const $=id=>document.getElementById(id),say=t=>$('st').innerHTML='<small>'+t+'</small>';
+$('as').innerHTML=AS.map(a=>`<label><input type="checkbox" value="${a[0]}" ${a[2]?'checked':''}> ${a[1]}</label>`).join('');
+let CSV='';
+async function load(sym,iv,N){let ch=[],tot=0,end=Date.now(),good=null;const H=['https://data-api.binance.vision','https://api.binance.com','https://api1.binance.com','https://api.binance.us'];
+ while(tot<N){let j=null;for(const h of(good?[good,...H.filter(x=>x!==good)]:H)){try{const c=new AbortController(),tm=setTimeout(()=>c.abort(),15000);const r=await fetch(`${h}/api/v3/klines?symbol=${sym}&interval=${iv}&limit=1000&endTime=${end}`,{signal:c.signal});clearTimeout(tm);if(r.ok){j=await r.json();good=h;break}}catch(e){}}
+  if(!j||!j.length)break;ch.unshift(j);tot+=j.length;end=j[0][0]-1;say(sym+' : '+tot)}
+ return[].concat(...ch).slice(-N)}
+$('go').onclick=async()=>{$('go').disabled=true;$('dl').disabled=$('dz').disabled=true;$('sum').innerHTML='';
+ const iv=$('tf').value,N=+$('n').value,syms=[...document.querySelectorAll('#as input:checked')].map(x=>x.value);
+ const L=['symbol,tf,open_time_ms,open_time_utc,open,high,low,close,volume,close_time_ms,quote_volume,trades,taker_buy_base,taker_buy_quote'];let rows='';
+ for(const s of syms){const k=await load(s,iv,N);if(k.length<50){rows+=`<tr><td>${s}</td><td colspan=3>غير متوفر</td></tr>`;continue}
+  for(const x of k)L.push([s,iv,x[0],new Date(x[0]).toISOString(),x[1],x[2],x[3],x[4],x[5],x[6],x[7],x[8],x[9],x[10]].join(','));
+  rows+=`<tr><td>${s}</td><td>${k.length}</td><td>${new Date(k[0][0]).toISOString().slice(0,10)}</td><td>${new Date(k.at(-1)[0]).toISOString().slice(0,10)}</td></tr>`}
+ CSV=L.join('\n');$('sum').innerHTML='<table><tr><th>الأصل</th><th>شموع</th><th>من</th><th>إلى</th></tr>'+rows+'</table>';
+ const mb=(CSV.length/1048576).toFixed(1);say(`جاهز: ${L.length-1} صف · ${mb}MB`);$('go').disabled=false;$('dl').disabled=!CSV||L.length<2;$('dz').disabled=!window.CompressionStream||L.length<2};
+const save=(blob,name)=>{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>a.remove(),500)};
+const nm=()=>`candles_${$('tf').value}_${new Date().toISOString().slice(0,10)}`;
+$('dl').onclick=()=>save(new Blob([CSV],{type:'text/csv'}),nm()+'.csv');
+$('dz').onclick=async()=>{const s=new Blob([CSV]).stream().pipeThrough(new CompressionStream('gzip'));save(await new Response(s).blob(),nm()+'.csv.gz')};
+</script></body></html>
