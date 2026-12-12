@@ -6,11 +6,11 @@ button{background:#2563eb;border:0;font-weight:700}table{width:100%;border-colla
 th,td{padding:5px 3px;border-bottom:1px solid #222c44;text-align:center}.card{background:#111a2e;border-radius:12px;padding:10px;margin:10px 0;overflow-x:auto}
 .g{color:#34d399}.r{color:#f87171}small{color:#8a96b0}</style></head><body>
 <h3>🔬 اختبار خلفي عميق + تحسين</h3>
-<div><select id="as"><option value="PAXGUSDT">الذهب (PAXG)</option><option value="BTCUSDT">BTC</option><option value="ETHUSDT">ETH</option></select>
+<div><select id="as"><option value="ALL">ذهب + BTC (واحد بعد الآخر)</option><option value="PAXGUSDT">الذهب (PAXG)</option><option value="BTCUSDT">BTC</option><option value="ETHUSDT">ETH</option></select>
 <select id="tf"><option value="5m">5M</option><option value="15m">15M</option><option value="1h" selected>1H</option><option value="4h">4H</option></select>
 <input id="n" type="number" value="20000" style="width:90px"> شمعة
 <input id="cost" type="number" step="0.01" value="0.03" style="width:70px"> تكلفة %
-<button id="go">ابدأ</button></div>
+خطوة <input id="stp" type="number" value="3" style="width:50px"> <button id="go">ابدأ</button></div>
 <div id="st"><small>جاهز</small></div><div id="out"></div>
 <script>
 'use strict';
@@ -333,25 +333,36 @@ function statsOf(rs){
 }
 const MS={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000},ZK={'5m':2.4,'15m':2.2,'1h':2,'4h':1.8};
 const $=id=>document.getElementById(id),say=t=>$('st').innerHTML='<small>'+t+'</small>',tick=()=>new Promise(r=>setTimeout(r,0));
-async function load(sym,iv,N){let all=[],end=Date.now(),errs=[];const H=['https://data-api.binance.vision','https://api.binance.com','https://api1.binance.com','https://api.binance.us'];let good=null;
- while(all.length<N){let j=null;for(const h of(good?[good,...H.filter(x=>x!==good)]:H)){try{const c=new AbortController(),tm=setTimeout(()=>c.abort(),15000);const r=await fetch(`${h}/api/v3/klines?symbol=${sym}&interval=${iv}&limit=1000&endTime=${end}`,{signal:c.signal});clearTimeout(tm);if(r.ok){j=await r.json();good=h;break}errs.push(h.replace('https://','')+' HTTP '+r.status)}catch(e){errs.push(h.replace('https://','')+' '+(e.name==='AbortError'?'timeout':'محجوب/CORS'))}}
-  if(!j||!j.length)break;all=j.concat(all);end=j[0][0]-1;say('تحميل الشموع: '+all.length)}
+async function load(sym,iv,N){let all=[],ch=[],tot=0,end=Date.now(),errs=[];const H=['https://data-api.binance.vision','https://api.binance.com','https://api1.binance.com','https://api.binance.us'];let good=null;
+ while(tot<N){let j=null;for(const h of(good?[good,...H.filter(x=>x!==good)]:H)){try{const c=new AbortController(),tm=setTimeout(()=>c.abort(),15000);const r=await fetch(`${h}/api/v3/klines?symbol=${sym}&interval=${iv}&limit=1000&endTime=${end}`,{signal:c.signal});clearTimeout(tm);if(r.ok){j=await r.json();good=h;break}errs.push(h.replace('https://','')+' HTTP '+r.status)}catch(e){errs.push(h.replace('https://','')+' '+(e.name==='AbortError'?'timeout':'محجوب/CORS'))}}
+  if(!j||!j.length)break;ch.unshift(j);tot+=j.length;end=j[0][0]-1;say('تحميل الشموع: '+tot)}
+ all=[].concat(...ch);
  if(all.length<600)say('فشل التحميل: '+[...new Set(errs)].join(' | '));
  return all.slice(-N).map(k=>({t:k[0],o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5]}))}
 function ev(ts,cost){const n=ts.length;if(!n)return{n:0};let sw=0,sl=0,w=0,R=[];
- for(const x of ts){const c=cost*x.price/100/x.risk;const r=(x.win?x.rr1:-1)-c;R.push(r);if(x.win)w++;if(r>0)sw+=r;else sl-=r}
+ for(const x of ts){const c=cost*x.price/100/x.risk;const r=(x.R!==undefined?x.R:(x.win?x.rr1:-1))-c;R.push(r);if(x.win)w++;if(r>0)sw+=r;else sl-=r}
  return{n,win:w/n,avg:R.reduce((a,b)=>a+b,0)/n,pf:sl?sw/sl:99,be:1/(1+ts.reduce((a,x)=>a+x.rr1,0)/n)}}
+function simple(bars,sig,rr,slAtr){const cl=bars.map(b=>b.c),e20=emaArr(cl,20),e50=emaArr(cl,50),e200=emaArr(cl,200),atr=atrArr(bars),out=[];let i=250;
+ while(i<bars.length-2){const d=sig(i,bars,e20,e50,e200);if(!d){i++;continue}const en=bars[i].c,risk=slAtr*atr[i];if(!(risk>0)){i++;continue}
+  const sl=en-d*risk,tp=en+d*rr*risk,end=Math.min(bars.length-1,i+150);let R=null,j=i+1;
+  for(;j<=end;j++){const b=bars[j];if(d>0?b.l<=sl:b.h>=sl){R=-1;break}if(d>0?b.h>=tp:b.l<=tp){R=rr;break}}
+  if(R===null){if(end-i<150)break;j=end;R=(bars[j].c-en)*d/risk}
+  out.push({t:bars[i].t,win:R>0,R,rr1:rr,price:en,risk});i=j+1}return out}
+const sPull=(i,b,e20,e50,e200)=>{const x=b[i];if(e50[i]>e200[i]&&x.c>e200[i]&&x.l<=e20[i]&&x.c>e20[i]&&x.c>x.o)return 1;if(e50[i]<e200[i]&&x.c<e200[i]&&x.h>=e20[i]&&x.c<e20[i]&&x.c<x.o)return -1;return 0};
+const sBrk=(i,b,e20,e50,e200)=>{if(i<21)return 0;let hh=-1e18,ll=1e18;for(let k=i-20;k<i;k++){hh=Math.max(hh,b[k].h);ll=Math.min(ll,b[k].l)}const c=b[i].c;if(e50[i]>e200[i]&&c>hh)return 1;if(e50[i]<e200[i]&&c<ll)return -1;return 0};
+const mkRnd=()=>{let s=12345;const r=()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};return(i)=>r()<0.04?(r()<0.5?1:-1):0};
 function nonOverlap(ts){let last=-1,o=[];for(const x of ts)if(x.i>last){o.push(x);last=x.endI}return o}
 const f1=x=>(x*100).toFixed(0)+'%',f2=x=>x.toFixed(2);
 function row(l,s){if(!s.n)return`<tr><td>${l}</td><td colspan=5>—</td></tr>`;return`<tr><td>${l}</td><td>${s.n}</td><td>${f1(s.win)}</td><td>${f1(s.be)}</td><td class="${s.avg>0?'g':'r'}">${f2(s.avg)}</td><td>${f2(s.pf)}</td></tr>`}
 const TH='<tr><th>الفلتر</th><th>صفقات</th><th>نجاح TP1</th><th>التعادل</th><th>متوسط R</th><th>PF</th></tr>';
-$('go').onclick=async()=>{$('go').disabled=true;try{
- const sym=$('as').value,tfid=$('tf').value,N=+$('n').value,cost=+$('cost').value,tf={id:tfid,ms:MS[tfid],zk:ZK[tfid]};
+async function runOne(sym){try{
+ const tfid=$('tf').value,N=+$('n').value,cost=+$('cost').value,tf={id:tfid,ms:MS[tfid],zk:ZK[tfid]};
  const bars=await load(sym,tfid,N);if(bars.length<600)return
  const cand=[];
- for(let i=250;i<bars.length-3;i+=3){
+ const STEP=Math.max(1,+$('stp').value||3),T0=Date.now();say('تم تحميل '+bars.length+' شمعة ('+new Date(bars[0].t).toISOString().slice(0,10)+' → '+new Date(bars.at(-1).t).toISOString().slice(0,10)+')');await tick();
+ for(let i=250;i<bars.length-3;i+=STEP){
   const a=analyze(bars.slice(Math.max(0,i-399),i+1),tf,{fast:true});
-  if(i%150===0){say(`تحليل ${i}/${bars.length} · إشارات: ${cand.length}`);await tick()}
+  if(i%150===0){say(`تحليل ${i}/${bars.length} · إشارات: ${cand.length} · ${Math.round((Date.now()-T0)/1000)}ث`);await tick()}
   if(!a||!a.plan||a.conf<50||Math.abs(a.score)<0.2)continue;
   const s=simulate(a.plan,bars,i+1);if(s.state!=='closed')continue;
   cand.push({i,endI:s.endI,t:bars[i].t,dir:a.dir,win:s.hits>=1,hits:s.hits,rr1:a.plan.tps[0].r,rr2:a.plan.tps[1].r,risk:a.plan.risk,price:a.price,
@@ -366,5 +377,13 @@ $('go').onclick=async()=>{$('go').disabled=true;try{
  h+='<div class="card"><b>أفضل الفلاتر: تدريب (أول 60%) مقابل اختبار (آخر 40% لم يُستعمل في الاختيار)</b><table>'+TH;
  for(const r of res)h+=row(nm(r.c)+' · تدريب',r.tr)+row('↳ اختبار',r.te);
  h+='</table><small>الفلتر الحقيقي = اللي يبقى رابح في "اختبار" وماشي كيف "تدريب". إذا ضاع الربح في الاختبار يعني overfitting.</small></div>';
- $('out').innerHTML=h;say('انتهى ✅')}catch(e){say('خطأ: '+e.message)}$('go').disabled=false};
+ h+='<div class="card"><b>⚖️ مقارنة: هل التعقيد يفيد؟</b><br><small>نفس البيانات ونفس التكلفة. استراتيجيات بسيطة + دخول عشوائي (يمثل الحظ). إذا الاستراتيجية المعقدة ما تفوقتش على العشوائي، ما عندها حافة.</small><table>'+TH;
+ h+=row('⚙️ استراتيجية التطبيق',ev(base,cost))+row('↳ تدريب',ev(base.filter(x=>x.t<cut),cost))+row('↳ اختبار',ev(base.filter(x=>x.t>=cut),cost));
+ for(const[rr,sa]of[[1.5,1.5],[2,2]]){
+  for(const[nm2,sg]of[['ارتداد EMA20 مع الاتجاه',sPull],['كسر 20 شمعة مع الاتجاه',sBrk],['🎲 عشوائي',mkRnd()]]){
+   const ts=simple(bars,sg,rr,sa);
+   h+=row(`${nm2} (R=${rr})`,ev(ts,cost))+row('↳ تدريب',ev(ts.filter(x=>x.t<cut),cost))+row('↳ اختبار',ev(ts.filter(x=>x.t>=cut),cost))}}
+ h+='</table></div>';
+ $('out').insertAdjacentHTML('beforeend','<h3>'+sym+'</h3>'+h);say('انتهى ✅')}catch(e){say('خطأ: '+e.message)}}
+$('go').onclick=async()=>{$('go').disabled=true;$('out').innerHTML='';const v=$('as').value;for(const sy of(v==='ALL'?['PAXGUSDT','BTCUSDT']:[v]))await runOne(sy);$('go').disabled=false};
 </script></body></html>
