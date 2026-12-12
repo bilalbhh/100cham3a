@@ -366,7 +366,7 @@ async function runOne(sym){try{
   if(!a||!a.plan||a.conf<50||Math.abs(a.score)<0.2)continue;
   const s=simulate(a.plan,bars,i+1);if(s.state!=='closed')continue;
   cand.push({i,endI:s.endI,t:bars[i].t,dir:a.dir,win:s.hits>=1,hits:s.hits,rr1:a.plan.tps[0].r,rr2:a.plan.tps[1].r,risk:a.plan.risk,price:a.price,
-   conf:a.conf,score:Math.abs(a.score),agree:a.agree,multi:a.plan.src.length>1,withTrend:a.trend?a.trend===a.dir:false,sig:a.signal,riskAtr:a.plan.riskAtr})}
+   conf:a.conf,score:Math.abs(a.score),agree:a.agree,multi:a.plan.src.length>1,withTrend:a.trend?a.trend===a.dir:false,sig:a.signal,riskAtr:a.plan.riskAtr,sl:a.plan.sl,tp1:a.plan.tps[0].p})}
  const base=nonOverlap(cand.filter(x=>x.sig));
  let h='<div class="card"><b>الاستراتيجية الحالية (كما هي)</b><table>'+TH+row(`${sym} ${tfid} · ${bars.length} شمعة`,ev(base,cost))+row('شراء فقط',ev(base.filter(x=>x.dir>0),cost))+row('بيع فقط',ev(base.filter(x=>x.dir<0),cost))+'</table><small>PF = عامل الربح (فوق 1 = رابحة). متوسط R بعد خصم التكلفة. "التعادل" = نسبة النجاح اللازمة للتعادل.</small></div>';
  const cut=bars[Math.floor(bars.length*0.6)].t,combos=[];
@@ -378,7 +378,9 @@ async function runOne(sym){try{
  for(const r of res)h+=row(nm(r.c)+' · تدريب',r.tr)+row('↳ اختبار',r.te);
  h+='</table><small>الفلتر الحقيقي = اللي يبقى رابح في "اختبار" وماشي كيف "تدريب". إذا ضاع الربح في الاختبار يعني overfitting.</small></div>';
  h+='<div class="card"><b>⚖️ مقارنة: هل التعقيد يفيد؟</b><br><small>نفس البيانات ونفس التكلفة. استراتيجيات بسيطة + دخول عشوائي (يمثل الحظ). إذا الاستراتيجية المعقدة ما تفوقتش على العشوائي، ما عندها حافة.</small><table>'+TH;
- h+=row('⚙️ استراتيجية التطبيق',ev(base,cost))+row('↳ تدريب',ev(base.filter(x=>x.t<cut),cost))+row('↳ اختبار',ev(base.filter(x=>x.t>=cut),cost));
+ const mk=base.map(x=>{const d=x.dir,en=bars[x.i].c,risk=Math.abs(en-x.sl);if(!(risk>0)||(d>0?x.sl>=en||x.tp1<=en:x.sl<=en||x.tp1>=en))return null;const rr=Math.abs(x.tp1-en)/risk,end=Math.min(bars.length-1,x.i+150);let R=null;for(let j=x.i+1;j<=end;j++){const b=bars[j];if(d>0?b.l<=x.sl:b.h>=x.sl){R=-1;break}if(d>0?b.h>=x.tp1:b.l<=x.tp1){R=rr;break}}if(R===null){if(end-x.i<150)return null;R=(bars[end].c-en)*d/risk}return{t:x.t,win:R>0,R,rr1:rr,price:en,risk}}).filter(Boolean);
+ h+=row('📍 نفس الإشارة، دخول بالسوق (نفس SL/TP1)',ev(mk,cost))+row('↳ تدريب',ev(mk.filter(x=>x.t<cut),cost))+row('↳ اختبار',ev(mk.filter(x=>x.t>=cut),cost));
+ h+=row('⚙️ استراتيجية التطبيق' ,ev(base,cost))+row('↳ تدريب',ev(base.filter(x=>x.t<cut),cost))+row('↳ اختبار',ev(base.filter(x=>x.t>=cut),cost));
  for(const[rr,sa]of[[1.5,1.5],[2,2]]){
   for(const[nm2,sg]of[['ارتداد EMA20 مع الاتجاه',sPull],['كسر 20 شمعة مع الاتجاه',sBrk],['🎲 عشوائي',mkRnd()]]){
    const ts=simple(bars,sg,rr,sa);
