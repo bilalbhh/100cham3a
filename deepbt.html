@@ -1,0 +1,370 @@
+<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>اختبار خلفي عميق</title>
+<style>body{background:#0b1220;color:#e5e9f0;font:14px system-ui,sans-serif;margin:0;padding:12px}
+select,input,button{background:#161f33;color:#e5e9f0;border:1px solid #2a3652;border-radius:8px;padding:8px;margin:3px;font:inherit}
+button{background:#2563eb;border:0;font-weight:700}table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12px}
+th,td{padding:5px 3px;border-bottom:1px solid #222c44;text-align:center}.card{background:#111a2e;border-radius:12px;padding:10px;margin:10px 0;overflow-x:auto}
+.g{color:#34d399}.r{color:#f87171}small{color:#8a96b0}</style></head><body>
+<h3>🔬 اختبار خلفي عميق + تحسين</h3>
+<div><select id="as"><option value="PAXGUSDT">الذهب (PAXG)</option><option value="BTCUSDT">BTC</option><option value="ETHUSDT">ETH</option></select>
+<select id="tf"><option value="5m">5M</option><option value="15m">15M</option><option value="1h" selected>1H</option><option value="4h">4H</option></select>
+<input id="n" type="number" value="20000" style="width:90px"> شمعة
+<input id="cost" type="number" step="0.01" value="0.03" style="width:70px"> تكلفة %
+<button id="go">ابدأ</button></div>
+<div id="st"><small>جاهز</small></div><div id="out"></div>
+<script>
+'use strict';
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const sgn=x=>x>0?1:x<0?-1:0;
+const med=a=>{if(!a.length)return null;const s=[...a].sort((x,y)=>x-y);const m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2};
+function emaArr(v,p){const k=2/(p+1),o=new Array(v.length);let e=v[0];for(let i=0;i<v.length;i++){e=i?v[i]*k+e*(1-k):v[0];o[i]=e}return o}
+function rsiArr(c,p=14){const o=new Array(c.length).fill(50);let g=0,l=0;for(let i=1;i<c.length;i++){const d=c[i]-c[i-1],u=Math.max(d,0),dn=Math.max(-d,0);if(i<=p){g+=u;l+=dn;if(i===p){g/=p;l/=p;o[i]=l===0?100:100-100/(1+g/l)}}else{g=(g*(p-1)+u)/p;l=(l*(p-1)+dn)/p;o[i]=l===0?100:100-100/(1+g/l)}}return o}
+function atrArr(b,p=14){const o=new Array(b.length);let s=0;for(let i=0;i<b.length;i++){const tr=i?Math.max(b[i].h-b[i].l,Math.abs(b[i].h-b[i-1].c),Math.abs(b[i].l-b[i-1].c)):b[i].h-b[i].l;if(i<p){s+=tr;o[i]=s/(i+1)}else o[i]=(o[i-1]*(p-1)+tr)/p}return o}
+
+// ZigZag بحسب انحراف = k × ATR  → قمم/قيعان متناوبة
+function zigzag(W,atr,k){
+  const pts=[];let dir=0,hiI=0,hiP=W[0].h,loI=0,loP=W[0].l;
+  for(let i=1;i<W.length;i++){
+    const b=W[i],dev=k*(atr[i]||(b.h-b.l)||1e-9);
+    if(dir===0){
+      if(b.h>hiP){hiP=b.h;hiI=i}
+      if(b.l<loP){loP=b.l;loI=i}
+      if(hiP-loP>=dev){ if(hiI>loI){pts.push({i:loI,p:loP,t:'L'});dir=1}else{pts.push({i:hiI,p:hiP,t:'H'});dir=-1} }
+    }else if(dir===1){
+      if(b.h>hiP){hiP=b.h;hiI=i}
+      else if(hiP-b.l>=dev){pts.push({i:hiI,p:hiP,t:'H'});dir=-1;loP=b.l;loI=i}
+    }else{
+      if(b.l<loP){loP=b.l;loI=i}
+      else if(b.h-loP>=dev){pts.push({i:loI,p:loP,t:'L'});dir=1;hiP=b.h;hiI=i}
+    }
+  }
+  let live=null;
+  if(dir===1)live={i:hiI,p:hiP,t:'H',live:true};else if(dir===-1)live={i:loI,p:loP,t:'L',live:true};
+  return{pts,live,dir};
+}
+function fractals(W,n=3){const H=[],L=[];for(let i=n;i<W.length-n;i++){let h=true,l=true;for(let j=1;j<=n;j++){if(W[i].h<=W[i-j].h||W[i].h<W[i+j].h)h=false;if(W[i].l>=W[i-j].l||W[i].l>W[i+j].l)l=false}if(h)H.push({i,p:W[i].h});if(l)L.push({i,p:W[i].l})}return{H,L}}
+function clusters(arr,tol,hi){const s=[...arr].sort((a,b)=>a.p-b.p),out=[];for(let x=0;x<s.length;){let y=x;while(y+1<s.length&&s[y+1].p-s[y].p<=tol)y++;if(y>x){const g=s.slice(x,y+1);out.push({p:hi?Math.max(...g.map(q=>q.p)):Math.min(...g.map(q=>q.p)),n:g.length,i:Math.max(...g.map(q=>q.i))})}x=y+1}return out}
+
+function matchImp(p,s,A){
+  if(p[0].t!==(s>0?'L':'H'))return false;
+  const v=p.map(x=>x.p*s),L=v.length;
+  if(L>=3&&!(v[2]>v[0]))return false;
+  if(L>=3&&(v[1]-v[0])<1.5*A)return false;
+  if(L>=4){if(!(v[3]>v[1]))return false;if((v[3]-v[2])<0.9*(v[1]-v[0]))return false}
+  if(L>=5&&!(v[4]>v[1]&&v[4]<v[3]))return false;
+  if(L>=6){const w1=v[1]-v[0],w3=v[3]-v[2],w5=v[5]-v[4];if(w3<w1&&w3<w5)return false;if(!(v[5]>v[3]*1.0000001-0))return false}
+  return true;
+}
+function elliott(piv,A,fmt){
+  for(const L of [6,5,4,3]){
+    if(piv.length<L)continue;
+    const p=piv.slice(-L);
+    for(const s of [1,-1]){
+      if(!matchImp(p,s,A))continue;
+      const up=s>0,labels=p.slice(1).map((q,j)=>({i:q.i,p:q.p,txt:String(j+1),type:q.t}));
+      let cur,text,confirm,inval,bias,nxt;
+      if(L===3){cur='2';nxt='3';text=`موجة اندفاعية ${up?'صاعدة':'هابطة'}: اكتملت الموجة 2 ونتوقع بدء الموجة 3`;confirm=p[1].p;inval=p[0].p;bias=0.5*s}
+      else if(L===4){cur='3';nxt='4';text=`اكتملت الموجة 3 (${up?'صاعدة':'هابطة'}) — نتوقع تصحيح الموجة 4 ثم موجة 5`;confirm=p[3].p-s*0.382*Math.abs(p[3].p-p[2].p);inval=p[1].p;bias=-0.5*s}
+      else if(L===5){cur='4';nxt='5';text=`اكتملت الموجة 4 — نتوقع الموجة 5 ${up?'صاعدة':'هابطة'}`;confirm=p[3].p;inval=p[4].p;bias=0.8*s}
+      else{cur='5';nxt='ABC';text=`الموجة 5 مكتملة أو قاربت — نتوقع تصحيحاً A-B-C ${up?'هابطاً':'صاعداً'}`;confirm=p[4].p;inval=p[5].p;bias=-0.8*s;labels[4].txt='5'}
+      return{ok:true,s,L,cur,nxt,text,labels,confirm,inval,bias,
+        short:`الموجة ${cur} ${L===6?'(نهاية اندفاع)':''}`.trim(),
+        confirmTxt:`${up?(L===6||L===4?'كسر':'اختراق'):(L===6||L===4?'كسر':'كسر')} ${fmt(confirm)} يؤكد السيناريو`,
+        invalTxt:`تجاوز ${fmt(inval)} يلغي السيناريو`};
+    }
+  }
+  return{ok:false,bias:0,short:'موجات غير واضحة',text:'لا يوجد عدّ موجي واضح يحقق قواعد إليوت حالياً',labels:[]};
+}
+
+function buildPlan(c,d){
+  const{price,A,demand,supply,fvg,fib,piv,fr,eqh,eql,fmt}=c;
+  const cands=[];
+  for(const z of(d>0?demand:supply))cands.push({lo:z.lo,hi:z.hi,src:'OB',str:z.str});
+  for(const g of fvg)if(g.dir===d)cands.push({lo:g.lo,hi:g.hi,src:'FVG',str:0.8});
+  if(fib&&fib.dir===d&&fib.gold)cands.push({lo:fib.gold.lo,hi:fib.gold.hi,src:'Fib',str:0.7});
+  const ok=[];
+  for(const z of cands){
+    if(d>0?z.lo>price:z.hi<price)continue;
+    const inside=price>=z.lo&&price<=z.hi;
+    const dist=inside?0:(d>0?(price-z.hi)/A:(z.lo-price)/A);
+    if(dist>5)continue;
+    let sc=z.str,srcs=[z.src];
+    for(const y of cands)if(y!==z&&y.src!==z.src&&y.lo<=z.hi&&y.hi>=z.lo){sc+=1.2;if(!srcs.includes(y.src))srcs.push(y.src)}
+    ok.push({...z,dist,inside,score:sc-dist*0.25+(inside?0.5:0),srcs});
+  }
+  if(!ok.length)return null;
+  ok.sort((a,b)=>b.score-a.score);const z=ok[0];
+  let lo=z.lo,hi=z.hi;const cap=1.1*A;
+  if(hi-lo>cap){if(d>0)lo=hi-cap;else hi=lo+cap}
+  const mid=(lo+hi)/2;
+  let sl=d>0?lo-0.35*A:hi+0.35*A,risk=Math.abs(mid-sl);
+  if(risk<1.0*A){sl=d>0?mid-1.0*A:mid+1.0*A;risk=1.0*A}
+  if(risk>4*A)return null;
+  const lv=[];
+  for(const p of piv){if(d>0&&p.t==='H'&&p.p>mid)lv.push({p:p.p,src:'قمة سابقة'});if(d<0&&p.t==='L'&&p.p<mid)lv.push({p:p.p,src:'قاع سابق'})}
+  for(const h of(d>0?fr.H:fr.L)){if(d>0?h.p>mid:h.p<mid)lv.push({p:h.p,src:d>0?'قمة':'قاع'})}
+  for(const e of(d>0?eqh:eql)){if(d>0?e.p>mid:e.p<mid)lv.push({p:e.p,src:'سيولة'})}
+  for(const z2 of(d>0?supply:demand)){const p=d>0?z2.lo:z2.hi;if(d>0?p>mid:p<mid)lv.push({p,src:d>0?'منطقة عرض':'منطقة طلب'})}
+  if(fib&&fib.ext){for(const e of fib.ext)if(fib.dir===d&&(d>0?e>mid:e<mid))lv.push({p:e,src:'امتداد فيبو'})}
+  lv.sort((a,b)=>d>0?a.p-b.p:b.p-a.p);
+  const dd=[];for(const x of lv){if(!dd.length||Math.abs(x.p-dd.at(-1).p)>0.35*A)dd.push(x)}
+  const R=p=>Math.abs(p-mid)/risk;
+  const pick=(minR,maxR)=>dd.find(x=>R(x.p)>=minR&&R(x.p)<=maxR);
+  const t1=pick(1.2,4)||{p:mid+d*1.5*risk,src:'مضاعف المخاطرة'};
+  const t2=pick(Math.max(2,R(t1.p)+0.6),6.5)||{p:mid+d*Math.max(2.5,R(t1.p)+1)*risk,src:'مضاعف المخاطرة'};
+  const t3=pick(Math.max(3.2,R(t2.p)+0.8),9)||{p:mid+d*Math.max(4,R(t2.p)+1.2)*risk,src:'مضاعف المخاطرة'};
+  const tps=[t1,t2,t3].map(t=>({p:t.p,src:t.src,r:R(t.p)}));
+  const warn=[];
+  if(risk/A>3)warn.push('وقف الخسارة بعيد (أكثر من 3 ATR) — خفّف الحجم');
+  if(tps[0].r<1.5)warn.push('العائد/المخاطرة للهدف الأول منخفض (<1.5)');
+  if(!z.inside&&z.dist>3)warn.push('منطقة الدخول بعيدة — قد لا يصلها السعر');
+  const inZone=price>=lo&&price<=hi;
+  return{dir:d,entry:{lo,hi,mid},sl,risk,riskAtr:risk/A,tps,src:z.srcs,wait:!inZone,inZone,warn,
+    status:inZone?'السعر داخل منطقة الدخول':'بانتظار وصول السعر لمنطقة الدخول'};
+}
+
+function buildForecast(c,d,plan,tf){
+  const{price,A,piv,tb,zonesNear}=c;
+  const legs=[];for(let k=1;k<piv.length-1;k++){const a=piv[k-1],b=piv[k];legs.push({dir:b.p>a.p?1:-1,size:Math.abs(b.p-a.p),bars:Math.max(1,b.i-a.i)})}
+  const imp=legs.filter(l=>l.dir===d).slice(-5).map(l=>l.size);
+  const Aimp=clamp(med(imp)||3*A,1.6*A,9*A);
+  const rets=[];for(let k=1;k<legs.length;k++)if(legs[k].dir===-d&&legs[k-1].dir===d)rets.push(legs[k].size/legs[k-1].size);
+  const ret=clamp(med(rets)||0.45,0.3,0.65);
+  const dur=clamp(Math.round(med(legs.slice(-8).map(l=>l.bars))||10),4,28);
+  const cap=60;
+  let tg=plan?plan.tps.map(t=>t.p):[price+d*Aimp,price+d*Aimp*1.8,price+d*Aimp*2.6];
+  const mk=(startP,targets,dirv,wait)=>{
+    const pts=[{k:0,p:startP}];let cur=startP,k=0;
+    if(wait){const dist=Math.abs(wait-cur);k+=Math.max(3,Math.round(dur*clamp(dist/Aimp,0.5,1.6)));pts.push({k,p:wait});cur=wait}
+    for(let q=0;q<targets.length;q++){
+      const t=targets[q];if(dirv>0?t<=cur:t>=cur)continue;
+      const base=cur,dist=Math.abs(t-cur);
+      k+=Math.max(3,Math.round(dur*clamp(dist/Aimp,0.6,1.8)));if(k>cap)break;
+      pts.push({k,p:t});cur=t;
+      if(q<targets.length-1){const pb=t-dirv*ret*(t-base);k+=Math.max(2,Math.round(dur*0.6));if(k>cap)break;pts.push({k,p:pb});cur=pb}
+    }
+    return pts;
+  };
+  let pts=mk(price,tg,d,plan&&plan.wait?plan.entry.mid:null);
+  if(pts.length<2)pts=[{k:0,p:price},{k:Math.round(dur),p:price+d*Aimp}];
+  let alt;
+  if(plan){const first=plan.sl;alt=mk(price,[first,first-d*Aimp*0.7],-d,null)}
+  else alt=mk(price,[price-d*Aimp*0.9,price-d*Aimp*1.6],-d,null);
+  const fin=a=>a.map((q,i)=>({t:tb+q.k*tf.ms,k:q.k,p:q.p,dir:i?sgn(q.p-a[i-1].p):0}));
+  const P=fin(pts);
+  return{d,pts:P,alt:fin(alt),span:Math.min(cap,pts.at(-1).k),Aimp,ret,dur,
+    basis:`الإسقاط مبني على متوسط أطوال موجات ${d>0?'الصعود':'الهبوط'} الأخيرة (${(Aimp/A).toFixed(1)} ATR) ونسبة ارتداد معتادة ≈ ${Math.round(ret*100)}% ومدة موجة ≈ ${dur} شمعة`};
+}
+
+function analyze(W,tf,opt={}){
+  const n=W.length;if(n<150)return null;
+  const fmt=opt.fmt||(x=>x.toFixed(2));
+  const cl=W.map(b=>b.c),atr=atrArr(W),rsi=rsiArr(cl);
+  const e20=emaArr(cl,20),e50=emaArr(cl,50),e200=emaArr(cl,200);
+  const e12=emaArr(cl,12),e26=emaArr(cl,26),macd=e12.map((v,i)=>v-e26[i]),sg=emaArr(macd,9),hist=macd.map((v,i)=>v-sg[i]);
+  const A=atr[n-1];if(!(A>0))return null;
+  const price=opt.price||cl[n-1];
+  const T=i=>W[clamp(i,0,n-1)].t;
+  const zz=zigzag(W,atr,tf.zk);
+  const piv=zz.live?[...zz.pts,zz.live]:[...zz.pts];
+  if(piv.length<5)return null;
+  const cH=zz.pts.filter(p=>p.t==='H'),cL=zz.pts.filter(p=>p.t==='L');
+  const pH=piv.filter(p=>p.t==='H'),pL=piv.filter(p=>p.t==='L');
+  let trend=0;
+  if(pH.length>=2&&pL.length>=2){const h1=pH.at(-2).p,h2=pH.at(-1).p,l1=pL.at(-2).p,l2=pL.at(-1).p;if(h2>h1&&l2>l1)trend=1;else if(h2<h1&&l2<l1)trend=-1}
+  let prior=0;
+  if(cH.length>=2&&cL.length>=2){const h1=cH.at(-2).p,h2=cH.at(-1).p,l1=cL.at(-2).p,l2=cL.at(-1).p;if(h2>h1&&l2>l1)prior=1;else if(h2<h1&&l2<l1)prior=-1}
+  let brk=null;
+  const lH=cH.at(-1),lL=cL.at(-1);
+  if(lH&&price>lH.p)brk={dir:1,type:prior===-1?'CHOCH':'BOS',level:lH.p};
+  if(lL&&price<lL.p&&(!brk||lL.i>lH.i))brk={dir:-1,type:prior===1?'CHOCH':'BOS',level:lL.p};
+  const ea=((e20[n-1]>e50[n-1]?1:-1)+(e50[n-1]>e200[n-1]?1:-1))/2*0.7+(price>e50[n-1]?0.3:-0.3);
+  if(trend===0&&Math.abs(ea)>0.8)trend=0;
+  // مناطق العرض والطلب / Order Blocks
+  const demand=[],supply=[];
+  for(let k=1;k<piv.length;k++){
+    const a=piv[k-1],b=piv[k],size=Math.abs(b.p-a.p);if(size<1.8*A)continue;
+    if(b.p>a.p){
+      let j=a.i;while(j>a.i-4&&j>0&&!(W[j].c<W[j].o))j--;if(!(W[j].c<W[j].o))j=a.i;
+      const lo=W[j].l;let hi=W[j].h;if(hi-lo>1.5*A)hi=lo+1.5*A;
+      let broken=false,tested=false;
+      for(let q=Math.max(j+1,a.i+1);q<n;q++){if(W[q].c<lo){broken=true;break}if(q>b.i&&W[q].l<=hi)tested=true}
+      if(!broken)demand.push({lo,hi,t:T(j),str:size/A/3+(k>=2&&b.p>piv[k-2].p?0.8:0)+(tested?0:0.6),tested,kind:'demand'});
+    }else{
+      let j=a.i;while(j>a.i-4&&j>0&&!(W[j].c>W[j].o))j--;if(!(W[j].c>W[j].o))j=a.i;
+      const hi=W[j].h;let lo=W[j].l;if(hi-lo>1.5*A)lo=hi-1.5*A;
+      let broken=false,tested=false;
+      for(let q=Math.max(j+1,a.i+1);q<n;q++){if(W[q].c>hi){broken=true;break}if(q>b.i&&W[q].h>=lo)tested=true}
+      if(!broken)supply.push({lo,hi,t:T(j),str:size/A/3+(k>=2&&b.p<piv[k-2].p?0.8:0)+(tested?0:0.6),tested,kind:'supply'});
+    }
+  }
+  const nearZ=(z)=>price<z.lo?z.lo-price:price>z.hi?price-z.hi:0;
+  demand.sort((x,y)=>nearZ(x)-nearZ(y));supply.sort((x,y)=>nearZ(x)-nearZ(y));
+  demand.length=Math.min(demand.length,3);supply.length=Math.min(supply.length,3);
+  // فجوات القيمة العادلة FVG
+  const fvg=[];
+  for(let i=Math.max(2,n-200);i<n;i++){
+    if(W[i-2].h<W[i].l&&W[i].l-W[i-2].h>=0.25*A){let lo=W[i-2].h,hi=W[i].l,f=false;for(let j=i+1;j<n;j++){if(W[j].l<=lo){f=true;break}if(W[j].l<hi)hi=W[j].l}if(!f&&hi-lo>=0.15*A)fvg.push({lo,hi,t:T(i-1),dir:1})}
+    if(W[i-2].l>W[i].h&&W[i-2].l-W[i].h>=0.25*A){let hi=W[i-2].l,lo=W[i].h,f=false;for(let j=i+1;j<n;j++){if(W[j].h>=hi){f=true;break}if(W[j].h>lo)lo=W[j].h}if(!f&&hi-lo>=0.15*A)fvg.push({lo,hi,t:T(i-1),dir:-1})}
+  }
+  const nf=(g)=>price<g.lo?g.lo-price:price>g.hi?price-g.hi:0;
+  fvg.sort((x,y)=>nf(x)-nf(y));fvg.length=Math.min(fvg.length,4);
+  // السيولة والاصطياد
+  const fr=fractals(W.slice(-200),3),off=Math.max(0,n-200);
+  fr.H.forEach(x=>x.i+=off);fr.L.forEach(x=>x.i+=off);
+  const eqh=clusters(fr.H,0.2*A,true).filter(x=>x.p>price).sort((a,b)=>a.p-b.p);
+  const eql=clusters(fr.L,0.2*A,false).filter(x=>x.p<price).sort((a,b)=>b.p-a.p);
+  let sweep=null;
+  for(let j=n-1;j>=n-6&&j>25;j--){
+    let mh=-Infinity,ml=Infinity;for(let q=j-20;q<j;q++){mh=Math.max(mh,W[q].h);ml=Math.min(ml,W[q].l)}
+    const b=W[j],r=b.h-b.l||1e-9;
+    if(b.h>mh&&b.c<mh&&(b.h-Math.max(b.o,b.c))>=0.5*r){sweep={dir:-1,level:mh,t:b.t};break}
+    if(b.l<ml&&b.c>ml&&(Math.min(b.o,b.c)-b.l)>=0.5*r){sweep={dir:1,level:ml,t:b.t};break}
+  }
+  // فيبوناتشي
+  let fib=null;
+  {const a=piv.at(-2),b=piv.at(-1),size=Math.abs(b.p-a.p);
+   if(size>=1.5*A){const dir=b.p>a.p?1:-1,lv=r=>b.p-dir*r*size;
+     const gl=lv(0.5),gh=lv(0.786);
+     fib={dir,a:a.p,b:b.p,size,levels:[0.236,0.382,0.5,0.618,0.705,0.786].map(r=>({r,p:lv(r)})),
+       gold:{lo:Math.min(gl,gh),hi:Math.max(gl,gh)},ext:[b.p+dir*0.272*size,b.p+dir*0.618*size],ta:a.i,tb:b.i};
+     fib.ta=T(a.i);fib.tb=T(b.i);
+   }}
+  // إليوت
+  const wave=elliott(piv,A,fmt);
+  if(wave.ok){wave.labels=wave.labels.map(l=>({...l,t:T(l.i)}))}
+  // المكونات
+  const comps=[];
+  const add=(k,w,v,txt)=>comps.push({k,w,v:clamp(v,-1,1),txt});
+  add('trend',2,trend,trend>0?'بنية صاعدة: قمم وقيعان أعلى':trend<0?'بنية هابطة: قمم وقيعان أدنى':'بنية جانبية (نطاق)');
+  add('ema',1,ea,ea>0.3?'المتوسطات المتحركة (20/50/200) متراصفة صعوداً':ea<-0.3?'المتوسطات المتحركة (20/50/200) متراصفة هبوطاً':'المتوسطات متشابكة');
+  add('brk',1.5,brk?(brk.type==='CHOCH'?1:0.7)*brk.dir:0,brk?`${brk.type==='CHOCH'?'تغيّر في طبيعة الاتجاه CHOCH':'كسر هيكل BOS'} ${brk.dir>0?'صعودي':'هبوطي'} عند ${fmt(brk.level)}`:'لا كسر هيكلي حديث');
+  let zv=0;
+  for(const z of demand)if(price>=z.lo-0.3*A&&price<=z.hi+0.6*A)zv+=0.6+0.2*Math.min(z.str,2);
+  for(const z of supply)if(price<=z.hi+0.3*A&&price>=z.lo-0.6*A)zv-=0.6+0.2*Math.min(z.str,2);
+  for(const g of fvg){if(g.dir>0&&price>=g.lo-0.2*A&&price<=g.hi+0.5*A)zv+=0.3;if(g.dir<0&&price<=g.hi+0.2*A&&price>=g.lo-0.5*A)zv-=0.3}
+  add('zone',1.5,zv,zv>0.2?'السعر قرب منطقة طلب / فجوة سعرية صاعدة':zv<-0.2?'السعر قرب منطقة عرض / فجوة سعرية هابطة':'السعر بعيد عن مناطق العرض والطلب');
+  add('liq',1,sweep?sweep.dir:0,sweep?(sweep.dir>0?'اصطياد سيولة القيعان ثم ارتداد للأعلى':'اصطياد سيولة القمم ثم رفض للأسفل'):'لا اصطياد سيولة حديث');
+  let fv=0;if(fib){const rt=Math.abs(price-fib.b)/fib.size;if(price>=fib.gold.lo&&price<=fib.gold.hi)fv=fib.dir;else if(rt>0.15&&rt<0.5)fv=fib.dir*0.3}
+  add('fib',0.8,fv,fv>0.5?'السعر في المنطقة الذهبية لفيبوناتشي ضمن موجة صاعدة':fv<-0.5?'السعر في المنطقة الذهبية لفيبوناتشي ضمن موجة هابطة':'خارج المنطقة الذهبية لفيبوناتشي');
+  add('wave',1,wave.bias||0,wave.short);
+  let div=0;
+  if(pL.length>=2){const x=pL.at(-2),y=pL.at(-1);if(y.p<x.p&&rsi[Math.min(y.i,n-1)]>rsi[x.i]+2&&y.i>n-80)div=1}
+  if(pH.length>=2){const x=pH.at(-2),y=pH.at(-1);if(y.p>x.p&&rsi[Math.min(y.i,n-1)]<rsi[x.i]-2&&y.i>n-80)div=div||-1}
+  const rv=clamp((rsi[n-1]-50)/25,-1,1)*0.5+div*0.5;
+  add('rsi',0.7,rv,div?(div>0?'تباعد إيجابي في RSI':'تباعد سلبي في RSI'):`زخم RSI ${rsi[n-1].toFixed(0)}`);
+  const mv=0.6*sgn(hist[n-1])+0.4*sgn(hist[n-1]-hist[n-2]);
+  add('macd',0.8,mv,mv>0.3?'MACD إيجابي ومتصاعد':mv<-0.3?'MACD سلبي ومتراجع':'MACD محايد');
+  let pa=0,pat='';
+  {const b=W[n-1],p=W[n-2],body=Math.abs(b.c-b.o),r=b.h-b.l||1e-9,lw=Math.min(b.o,b.c)-b.l,uw=b.h-Math.max(b.o,b.c);
+   if(b.c>b.o&&p.c<p.o&&b.c>p.o&&b.o<p.c){pa=1;pat='شمعة ابتلاعية صاعدة'}
+   else if(b.c<b.o&&p.c>p.o&&b.c<p.o&&b.o>p.c){pa=-1;pat='شمعة ابتلاعية هابطة'}
+   else if(lw>=2*body&&lw>=0.6*r){pa=0.8;pat='شمعة بذيل سفلي طويل (رفض للهبوط)'}
+   else if(uw>=2*body&&uw>=0.6*r){pa=-0.8;pat='شمعة بذيل علوي طويل (رفض للصعود)'}}
+  add('pa',0.7,pa,pat||'لا نموذج شمعي واضح');
+  let sw=0,sa=0;for(const c of comps){sw+=c.w;sa+=c.w*c.v}
+  const score=sa/sw;
+  const dir=Math.abs(score)>=0.18?sgn(score):0;
+  let agreeN=0,agreeD=0;
+  if(dir)for(const c of comps){if(Math.abs(c.v)>=0.2){agreeD+=c.w;if(sgn(c.v)===dir)agreeN+=c.w}}
+  const agree=agreeD?agreeN/agreeD:0;
+  const conf=Math.round(100*clamp(0.55*clamp(Math.abs(score)/0.6,0,1)+0.45*agree,0,1));
+  const ctx={price,A,demand,supply,fvg,fib,piv,fr:{H:fr.H.filter(x=>x.i>=n-150),L:fr.L.filter(x=>x.i>=n-150)},eqh,eql,fmt};
+  let plan=null,signal=false;
+  if(dir)plan=buildPlan(ctx,dir);
+  if(plan&&Math.abs(score)>=0.30&&agree>=0.65&&conf>=60&&plan.tps[1].r>=2)signal=true;
+  const out={tf:tf.id,n,price,atr:A,trend,prior,brk,demand,supply,fvg,eqh:eqh.slice(0,2),eql:eql.slice(0,2),sweep,fib,wave,comps,score,agree,conf,dir,plan,signal,
+    piv:piv.map(p=>({t:T(p.i),p:p.p,type:p.t,live:!!p.live})),rsi:rsi[n-1],lastT:W[n-1].t};
+  if(!opt.fast){
+    const tb=W[n-1].t+tf.ms;
+    const d=dir||trend||sgn(ea)||1;
+    out.forecast=buildForecast({price,A,piv,tb},d,dir?plan:null,tf);
+    out.forecast.weak=!dir;
+    out.reasons=comps.filter(c=>dir&&sgn(c.v)===dir&&Math.abs(c.v)>=0.4).sort((a,b)=>b.w*Math.abs(b.v)-a.w*Math.abs(a.v)).slice(0,5).map(c=>c.txt);
+    if(plan&&plan.src.length>1)out.reasons.push(`تقاطع عدة أدوات في منطقة الدخول: ${plan.src.join(' + ')}`);
+  }
+  return out;
+}
+
+// محاكاة صفقة على شموع لاحقة (نفس الدالة للاختبار الخلفي ولسجل الإشارات)
+function simulate(plan,bars,s,o={}){
+  const maxWait=o.maxWait||40,maxHold=o.maxHold||150,d=plan.dir,ref=plan.entry.mid,sl=plan.sl,T=plan.tps.map(t=>t.p),end=bars.length;
+  let ent=-1;
+  for(let i=s;i<end&&i<s+maxWait;i++){
+    const b=bars[i];
+    if(d>0?b.l<=ref:b.h>=ref){ent=i;break}
+    if(d>0?b.h>=T[0]:b.l<=T[0])return{state:'missed',endI:i};
+  }
+  if(ent<0)return{state:(end-s>=maxWait)?'expired':'pending',endI:Math.min(end-1,s+maxWait-1)};
+  const b0=bars[ent];
+  if(d>0?b0.l<=sl:b0.h>=sl)return{state:'closed',entI:ent,endI:ent,hits:0,sl:true};
+  let hits=0;
+  for(let i=ent+1;i<end&&i<ent+maxHold;i++){
+    const b=bars[i];
+    if(d>0?b.l<=sl:b.h>=sl)return{state:'closed',entI:ent,endI:i,hits,sl:true};
+    while(hits<3&&(d>0?b.h>=T[hits]:b.l<=T[hits]))hits++;
+    if(hits===3)return{state:'closed',entI:ent,endI:i,hits,sl:false};
+  }
+  if(end-ent>=maxHold)return{state:'closed',entI:ent,endI:ent+maxHold-1,hits,sl:false,timeout:true};
+  return{state:'open',entI:ent,hits,sl:false};
+}
+async function backtest(bars,tf,fmt,yieldFn){
+  const res=[];let next=250;const STEP=4;
+  for(let i=250;i<bars.length-3;i+=STEP){
+    if(i<next)continue;
+    const W=bars.slice(Math.max(0,i-399),i+1);
+    const a=analyze(W,tf,{fast:true,fmt});
+    if(!a||!a.signal)continue;
+    const sim=simulate(a.plan,bars,i+1);
+    if(sim.state==='pending'||sim.state==='open')continue;
+    next=(sim.endI||i)+1;
+    if(sim.state!=='closed')continue;
+    const win=sim.hits>=1;
+    res.push({t:bars[i].t,dir:a.dir,win,hits:sim.hits,sl:sim.sl,r:win?a.plan.tps[0].r:-1,rr1:a.plan.tps[0].r});
+    if(yieldFn&&res.length%3===0)await yieldFn();
+  }
+  return res;
+}
+function statsOf(rs){
+  const n=rs.length;if(!n)return{n:0};
+  const w=rs.filter(x=>x.win).length;
+  return{n,w,win:w/n,avgR:rs.reduce((s,x)=>s+x.r,0)/n,tp2:rs.filter(x=>x.hits>=2).length/n,tp3:rs.filter(x=>x.hits>=3).length/n,t0:Math.min(...rs.map(x=>x.t)),t1:Math.max(...rs.map(x=>x.t)),
+    avgWin:w?rs.filter(x=>x.win).reduce((s,x)=>s+x.r,0)/w:0};
+}
+const MS={'5m':300000,'15m':900000,'1h':3600000,'4h':14400000},ZK={'5m':2.4,'15m':2.2,'1h':2,'4h':1.8};
+const $=id=>document.getElementById(id),say=t=>$('st').innerHTML='<small>'+t+'</small>',tick=()=>new Promise(r=>setTimeout(r,0));
+async function load(sym,iv,N){let all=[],end=Date.now(),errs=[];const H=['https://data-api.binance.vision','https://api.binance.com','https://api1.binance.com','https://api.binance.us'];let good=null;
+ while(all.length<N){let j=null;for(const h of(good?[good,...H.filter(x=>x!==good)]:H)){try{const c=new AbortController(),tm=setTimeout(()=>c.abort(),15000);const r=await fetch(`${h}/api/v3/klines?symbol=${sym}&interval=${iv}&limit=1000&endTime=${end}`,{signal:c.signal});clearTimeout(tm);if(r.ok){j=await r.json();good=h;break}errs.push(h.replace('https://','')+' HTTP '+r.status)}catch(e){errs.push(h.replace('https://','')+' '+(e.name==='AbortError'?'timeout':'محجوب/CORS'))}}
+  if(!j||!j.length)break;all=j.concat(all);end=j[0][0]-1;say('تحميل الشموع: '+all.length)}
+ if(all.length<600)say('فشل التحميل: '+[...new Set(errs)].join(' | '));
+ return all.slice(-N).map(k=>({t:k[0],o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5]}))}
+function ev(ts,cost){const n=ts.length;if(!n)return{n:0};let sw=0,sl=0,w=0,R=[];
+ for(const x of ts){const c=cost*x.price/100/x.risk;const r=(x.win?x.rr1:-1)-c;R.push(r);if(x.win)w++;if(r>0)sw+=r;else sl-=r}
+ return{n,win:w/n,avg:R.reduce((a,b)=>a+b,0)/n,pf:sl?sw/sl:99,be:1/(1+ts.reduce((a,x)=>a+x.rr1,0)/n)}}
+function nonOverlap(ts){let last=-1,o=[];for(const x of ts)if(x.i>last){o.push(x);last=x.endI}return o}
+const f1=x=>(x*100).toFixed(0)+'%',f2=x=>x.toFixed(2);
+function row(l,s){if(!s.n)return`<tr><td>${l}</td><td colspan=5>—</td></tr>`;return`<tr><td>${l}</td><td>${s.n}</td><td>${f1(s.win)}</td><td>${f1(s.be)}</td><td class="${s.avg>0?'g':'r'}">${f2(s.avg)}</td><td>${f2(s.pf)}</td></tr>`}
+const TH='<tr><th>الفلتر</th><th>صفقات</th><th>نجاح TP1</th><th>التعادل</th><th>متوسط R</th><th>PF</th></tr>';
+$('go').onclick=async()=>{$('go').disabled=true;try{
+ const sym=$('as').value,tfid=$('tf').value,N=+$('n').value,cost=+$('cost').value,tf={id:tfid,ms:MS[tfid],zk:ZK[tfid]};
+ const bars=await load(sym,tfid,N);if(bars.length<600)return
+ const cand=[];
+ for(let i=250;i<bars.length-3;i+=3){
+  const a=analyze(bars.slice(Math.max(0,i-399),i+1),tf,{fast:true});
+  if(i%150===0){say(`تحليل ${i}/${bars.length} · إشارات: ${cand.length}`);await tick()}
+  if(!a||!a.plan||a.conf<50||Math.abs(a.score)<0.2)continue;
+  const s=simulate(a.plan,bars,i+1);if(s.state!=='closed')continue;
+  cand.push({i,endI:s.endI,t:bars[i].t,dir:a.dir,win:s.hits>=1,hits:s.hits,rr1:a.plan.tps[0].r,rr2:a.plan.tps[1].r,risk:a.plan.risk,price:a.price,
+   conf:a.conf,score:Math.abs(a.score),agree:a.agree,multi:a.plan.src.length>1,withTrend:a.trend?a.trend===a.dir:false,sig:a.signal,riskAtr:a.plan.riskAtr})}
+ const base=nonOverlap(cand.filter(x=>x.sig));
+ let h='<div class="card"><b>الاستراتيجية الحالية (كما هي)</b><table>'+TH+row(`${sym} ${tfid} · ${bars.length} شمعة`,ev(base,cost))+row('شراء فقط',ev(base.filter(x=>x.dir>0),cost))+row('بيع فقط',ev(base.filter(x=>x.dir<0),cost))+'</table><small>PF = عامل الربح (فوق 1 = رابحة). متوسط R بعد خصم التكلفة. "التعادل" = نسبة النجاح اللازمة للتعادل.</small></div>';
+ const cut=bars[Math.floor(bars.length*0.6)].t,combos=[];
+ for(const conf of[60,70,80])for(const rr2 of[2,2.5,3])for(const agree of[0.65,0.8])for(const sc of[0.3,0.45])for(const wt of[0,1])for(const mu of[0,1])for(const dr of[0,1,-1])combos.push({conf,rr2,agree,sc,wt,mu,dr});
+ const pass=(x,c)=>x.conf>=c.conf&&x.rr2>=c.rr2&&x.agree>=c.agree&&x.score>=c.sc&&(!c.wt||x.withTrend)&&(!c.mu||x.multi)&&(!c.dr||x.dir===c.dr);
+ const res=combos.map(c=>{const ts=nonOverlap(cand.filter(x=>pass(x,c)));return{c,tr:ev(ts.filter(x=>x.t<cut),cost),te:ev(ts.filter(x=>x.t>=cut),cost)}}).filter(r=>r.tr.n>=25&&r.te.n>=10).sort((a,b)=>b.tr.avg-a.tr.avg).slice(0,8);
+ const nm=c=>`ثقة≥${c.conf} R2≥${c.rr2} اتفاق≥${c.agree} قوة≥${c.sc}${c.wt?' +اتجاه':''}${c.mu?' +تقاطع':''}${c.dr?(c.dr>0?' شراء':' بيع'):''}`;
+ h+='<div class="card"><b>أفضل الفلاتر: تدريب (أول 60%) مقابل اختبار (آخر 40% لم يُستعمل في الاختيار)</b><table>'+TH;
+ for(const r of res)h+=row(nm(r.c)+' · تدريب',r.tr)+row('↳ اختبار',r.te);
+ h+='</table><small>الفلتر الحقيقي = اللي يبقى رابح في "اختبار" وماشي كيف "تدريب". إذا ضاع الربح في الاختبار يعني overfitting.</small></div>';
+ $('out').innerHTML=h;say('انتهى ✅')}catch(e){say('خطأ: '+e.message)}$('go').disabled=false};
+</script></body></html>
